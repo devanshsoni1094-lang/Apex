@@ -7,8 +7,8 @@ import type {
   Pod,
   ProcessType,
   PublicHoliday,
-} from '../types';
-import { getCurrentMonthKey, getDayOfWeek } from '../engine/date-utils';
+} from './types';
+import { getCurrentMonthKey, getDayOfWeek } from './engine/date-utils';
 
 export interface SeedBundle {
   pods: Pod[];

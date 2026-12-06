@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -9,24 +9,51 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Database,
   Download,
+  HardDrive,
   Link2,
   Play,
-  RefreshCw,
+  RotateCcw,
   Send,
   ShieldAlert,
   Users,
   X,
 } from 'lucide-react';
-import type { WorkspaceSnapshot } from '@/lib/types';
-import { formatMonthLabel, shiftMonthKey } from '@/lib/engine/date-utils';
+import { ZodError } from 'zod';
+import { formatMonthLabel, getCurrentMonthKey, shiftMonthKey } from '@/lib/engine/date-utils';
+import { buildCoverageAndConflictsCsv, buildMonthlyRosterCsv } from '@/lib/engine/csv';
+import {
+  addAvailabilityAndEvaluateImpactInState,
+  applyConflictResolutionInState,
+  buildWorkspaceSnapshot,
+  createBrandInState,
+  createEmployeeInState,
+  createHolidayInState,
+  createInitialPersistedState,
+  createPodInState,
+  createProcessInState,
+  deleteAssignmentInState,
+  deleteAvailabilityInState,
+  deleteBrandRuleInState,
+  deleteEmployeeInState,
+  deleteHolidayInState,
+  generateMonthlyRosterInState,
+  type PersistedWorkspaceState,
+  publishRosterRunInState,
+  updateEmployeeInState,
+  updatePodInState,
+  updateRosterCellInState,
+  upsertAssignmentInState,
+  upsertBrandRuleInState,
+} from '@/lib/store/workspace-store';
 import { RosterViews } from './RosterViews';
 import { ConflictsPanel } from './ConflictsPanel';
 import { TeamPodsPanel } from './TeamPodsPanel';
 import { BrandsRulesPanel } from './BrandsRulesPanel';
 import { AssignmentsPanel } from './AssignmentsPanel';
 import { AvailabilityHolidaysPanel } from './AvailabilityHolidaysPanel';
+
+const STORAGE_KEY = 'apex-blast-workspace-v1';
 
 type WorkspaceTab =
   | 'roster'
@@ -37,17 +64,65 @@ type WorkspaceTab =
   | 'availability';
 
 interface RosterWorkspaceProps {
-  initialSnapshot: WorkspaceSnapshot;
+  initialState: PersistedWorkspaceState;
 }
 
-export function RosterWorkspace({ initialSnapshot }: RosterWorkspaceProps) {
-  const [snapshot, setSnapshot] = useState<WorkspaceSnapshot>(initialSnapshot);
+function formatError(err: unknown): string {
+  if (err instanceof ZodError) {
+    return `Validation error — ${err.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ')}`;
+  }
+  return err instanceof Error ? err.message : 'Operation failed.';
+}
+
+function downloadCsvFile(filename: string, content: string) {
+  const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export function RosterWorkspace({ initialState }: RosterWorkspaceProps) {
+  const [persistedState, setPersistedState] = useState<PersistedWorkspaceState>(initialState);
+  const [activeMonth, setActiveMonth] = useState<string>(
+    initialState.rosterRuns[0]?.monthKey || getCurrentMonthKey()
+  );
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('roster');
-  const [busy, setBusy] = useState(false);
   const [preserveManualOverrides, setPreserveManualOverrides] = useState(true);
   const [leavePreselectEmpId, setLeavePreselectEmpId] = useState<string | undefined>(undefined);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(
     null
+  );
+
+  // Hydrate saved browser state cleanly after initial render to avoid SSR hydration mismatches
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as PersistedWorkspaceState;
+        if (
+          parsed &&
+          parsed.version === 1 &&
+          Array.isArray(parsed.employees) &&
+          Array.isArray(parsed.brands)
+        ) {
+          setPersistedState(parsed);
+          return;
+        }
+      }
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(initialState));
+    } catch {
+      // Ignore storage quota / private mode errors safely
+    }
+  }, [initialState]);
+
+  const snapshot = useMemo(
+    () => buildWorkspaceSnapshot(persistedState, activeMonth),
+    [persistedState, activeMonth]
   );
 
   const activeRun = useMemo(
@@ -93,105 +168,29 @@ export function RosterWorkspace({ initialSnapshot }: RosterWorkspaceProps) {
     };
   }, [snapshot]);
 
-  async function refreshSnapshot(monthKey: string = snapshot.activeMonth) {
-    const res = await fetch(`/api/workspace?month=${encodeURIComponent(monthKey)}`, {
-      cache: 'no-store',
-    });
-    const data = await res.json();
-    if (!res.ok || !data.ok) {
-      throw new Error(data.error || 'Failed to refresh workspace snapshot.');
+  function commitState(next: PersistedWorkspaceState) {
+    setPersistedState(next);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota issues safely
     }
-    setSnapshot(data.snapshot);
   }
 
-  async function runAction<T>(
+  async function applyMutation<T = void>(
     label: string,
-    fn: () => Promise<T>,
-    monthOverride?: string
+    fn: (current: PersistedWorkspaceState) => { nextState: PersistedWorkspaceState; result?: T }
   ): Promise<T | null> {
-    setBusy(true);
     setNotice(null);
     try {
-      const result = await fn();
-      await refreshSnapshot(monthOverride ?? snapshot.activeMonth);
+      const { nextState, result } = fn(persistedState);
+      commitState(nextState);
       setNotice({ type: 'success', message: label });
-      return result;
+      return (result ?? null) as T | null;
     } catch (err) {
-      setNotice({
-        type: 'error',
-        message: err instanceof Error ? err.message : 'Operation failed.',
-      });
+      setNotice({ type: 'error', message: formatError(err) });
       return null;
-    } finally {
-      setBusy(false);
     }
-  }
-
-  async function apiCall<T = Record<string, unknown>>(
-    url: string,
-    method: string,
-    body?: unknown
-  ): Promise<T> {
-    const res = await fetch(url, {
-      method,
-      headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
-    const data = await res.json();
-    if (!res.ok || !data.ok) {
-      throw new Error(data.error || `Request failed (${res.status})`);
-    }
-    return data as T;
-  }
-
-  if (!snapshot.dbHealth.connected) {
-    return (
-      <div className="min-h-screen bg-surface-subtle flex items-center justify-center p-6">
-        <div className="max-w-lg w-full bg-surface border border-line rounded-md p-6 space-y-4">
-          <div className="flex items-center gap-2.5 text-red-700">
-            <Database className="w-5 h-5" />
-            <h1 className="text-base font-semibold text-ink">
-              APEX BLAST · PostgreSQL Connection Required
-            </h1>
-          </div>
-          <p className="text-xs text-ink-secondary leading-relaxed">
-            This deployment requires a persistent PostgreSQL database (auto-detects{' '}
-            <code className="font-mono">DATABASE_URL</code>,{' '}
-            <code className="font-mono">POSTGRES_URL</code>, or any Vercel Storage prefixed{' '}
-            <code className="font-mono">*_DATABASE_URL</code>). In-memory and temporary file
-            storage are disabled so roster changes always persist across reloads.
-          </p>
-          <div className="bg-red-50 border border-red-200 rounded p-3 text-xs text-red-800 font-mono break-words">
-            {snapshot.dbHealth.error || 'DATABASE_URL environment variable not detected.'}
-            {snapshot.dbHealth.matchedEnvKey && (
-              <div className="mt-1 text-[11px] text-red-700">
-                Detected env key: {snapshot.dbHealth.matchedEnvKey}
-              </div>
-            )}
-          </div>
-          <div className="text-xs text-ink-secondary space-y-1.5 bg-surface-subtle border border-line rounded p-3">
-            <p className="font-semibold text-ink">If deployed on Vercel:</p>
-            <p>1. Open your Vercel project → <strong>Storage</strong> tab → <strong>Create Database</strong> → select <strong>Neon Serverless Postgres</strong> (or Supabase).</p>
-            <p>2. Connect the database to <strong>Production</strong> &amp; <strong>Preview</strong>, then go to <strong>Deployments</strong> → <strong>Redeploy</strong>.</p>
-            <p className="font-semibold text-ink pt-1.5">If running locally:</p>
-            <p>Add <code className="font-mono">DATABASE_URL=&quot;postgresql://...&quot;</code> to <code className="font-mono">.env.local</code> and restart <code className="font-mono">npm run dev</code>.</p>
-          </div>
-          <div className="flex items-center justify-between pt-1">
-            <span className="text-[11px] text-ink-muted">
-              Tables and the 32-employee sample dataset seed automatically once connected.
-            </span>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-accent text-white rounded hover:bg-accent-hover"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Retry Connection
-            </button>
-          </div>
-        </div>
-      </div>
-    );
   }
 
   const navItems: Array<{
@@ -258,15 +257,36 @@ export function RosterWorkspace({ initialSnapshot }: RosterWorkspaceProps) {
           </nav>
         </div>
 
-        <div className="hidden lg:block p-3 border-t border-line text-[11px] space-y-1.5 bg-surface-subtle/50">
+        <div className="hidden lg:block p-3 border-t border-line text-[11px] space-y-2 bg-surface-subtle/50">
           <div className="flex items-center gap-1.5 text-emerald-800 font-medium">
-            <Database className="w-3.5 h-3.5" />
-            <span>{snapshot.dbHealth.provider}</span>
+            <HardDrive className="w-3.5 h-3.5" />
+            <span>Browser Auto-Save Active</span>
           </div>
           <div className="text-ink-muted tabular-nums">
             {snapshot.employees.length} staff · {snapshot.brands.length} brands ·{' '}
             {snapshot.pods.length} pods
           </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (
+                window.confirm(
+                  'Reset all changes back to the default 32-employee sample dataset?'
+                )
+              ) {
+                const fresh = createInitialPersistedState(activeMonth);
+                commitState(fresh);
+                setNotice({
+                  type: 'success',
+                  message: 'Reset workspace to fresh 32-employee sample dataset.',
+                });
+              }
+            }}
+            className="w-full inline-flex items-center justify-center gap-1.5 px-2 py-1 text-[11px] font-medium border border-line rounded bg-surface hover:bg-surface-subtle text-ink-secondary"
+          >
+            <RotateCcw className="w-3 h-3" />
+            Reset Sample Data
+          </button>
         </div>
       </aside>
 
@@ -280,12 +300,12 @@ export function RosterWorkspace({ initialSnapshot }: RosterWorkspaceProps) {
               <div className="inline-flex items-center border border-line rounded bg-surface-subtle">
                 <button
                   type="button"
-                  disabled={busy}
                   onClick={() => {
                     const prev = shiftMonthKey(snapshot.activeMonth, -1);
-                    void runAction(`Loaded ${formatMonthLabel(prev)}`, async () => prev, prev);
+                    setActiveMonth(prev);
+                    setNotice({ type: 'success', message: `Loaded ${formatMonthLabel(prev)}` });
                   }}
-                  className="p-1.5 hover:bg-surface border-r border-line text-ink-secondary disabled:opacity-50"
+                  className="p-1.5 hover:bg-surface border-r border-line text-ink-secondary"
                   title="Previous month"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
@@ -295,12 +315,12 @@ export function RosterWorkspace({ initialSnapshot }: RosterWorkspaceProps) {
                 </span>
                 <button
                   type="button"
-                  disabled={busy}
                   onClick={() => {
                     const next = shiftMonthKey(snapshot.activeMonth, 1);
-                    void runAction(`Loaded ${formatMonthLabel(next)}`, async () => next, next);
+                    setActiveMonth(next);
+                    setNotice({ type: 'success', message: `Loaded ${formatMonthLabel(next)}` });
                   }}
-                  className="p-1.5 hover:bg-surface border-l border-line text-ink-secondary disabled:opacity-50"
+                  className="p-1.5 hover:bg-surface border-l border-line text-ink-secondary"
                   title="Next month"
                 >
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -335,49 +355,48 @@ export function RosterWorkspace({ initialSnapshot }: RosterWorkspaceProps) {
 
               <button
                 type="button"
-                disabled={busy}
                 onClick={() =>
-                  void runAction(
-                    `Generated roster for ${formatMonthLabel(snapshot.activeMonth)}`,
-                    () =>
-                      apiCall('/api/roster/generate', 'POST', {
+                  void applyMutation(
+                    `Generated roster for ${formatMonthLabel(snapshot.activeMonth)}.`,
+                    (curr) => ({
+                      nextState: generateMonthlyRosterInState(curr, {
                         monthKey: snapshot.activeMonth,
                         preserveManualOverrides,
-                      })
+                      }),
+                    })
                   )
                 }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-accent text-white rounded hover:bg-accent-hover disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-accent text-white rounded hover:bg-accent-hover"
               >
-                {busy ? (
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Play className="w-3.5 h-3.5" />
-                )}
+                <Play className="w-3.5 h-3.5" />
                 Generate Roster
               </button>
 
               <button
                 type="button"
-                disabled={busy || !activeRun}
-                onClick={async () => {
-                  setBusy(true);
+                disabled={!activeRun}
+                onClick={() => {
                   setNotice(null);
                   try {
-                    await apiCall('/api/roster/publish', 'POST', {
+                    const res = publishRosterRunInState(persistedState, {
                       monthKey: snapshot.activeMonth,
                       force: false,
                     });
-                    await refreshSnapshot();
+                    if (!res.published) {
+                      setNotice({
+                        type: 'error',
+                        message: res.message || 'Cannot publish with unresolved critical conflicts.',
+                      });
+                      setActiveTab('conflicts');
+                      return;
+                    }
+                    commitState(res.state);
                     setNotice({
                       type: 'success',
                       message: `Published ${formatMonthLabel(snapshot.activeMonth)} roster.`,
                     });
                   } catch (err) {
-                    const msg = err instanceof Error ? err.message : 'Cannot publish roster.';
-                    setNotice({ type: 'error', message: msg });
-                    setActiveTab('conflicts');
-                  } finally {
-                    setBusy(false);
+                    setNotice({ type: 'error', message: formatError(err) });
                   }
                 }}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-line bg-surface rounded hover:bg-surface-subtle disabled:opacity-50"
@@ -386,21 +405,47 @@ export function RosterWorkspace({ initialSnapshot }: RosterWorkspaceProps) {
                 Publish
               </button>
 
-              <a
-                href={`/api/roster/export?month=${encodeURIComponent(snapshot.activeMonth)}&type=roster`}
+              <button
+                type="button"
+                onClick={() => {
+                  const csv = buildMonthlyRosterCsv({
+                    monthKey: snapshot.activeMonth,
+                    employees: snapshot.employees,
+                    pods: snapshot.pods,
+                    entries: snapshot.rosterEntries,
+                  });
+                  downloadCsvFile(`apex-blast-roster-${snapshot.activeMonth}.csv`, csv);
+                  setNotice({
+                    type: 'success',
+                    message: `Exported apex-blast-roster-${snapshot.activeMonth}.csv`,
+                  });
+                }}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-line bg-surface rounded hover:bg-surface-subtle text-ink"
               >
                 <Download className="w-3.5 h-3.5" />
                 Roster CSV
-              </a>
+              </button>
 
-              <a
-                href={`/api/roster/export?month=${encodeURIComponent(snapshot.activeMonth)}&type=coverage`}
+              <button
+                type="button"
+                onClick={() => {
+                  const csv = buildCoverageAndConflictsCsv({
+                    monthKey: snapshot.activeMonth,
+                    brands: snapshot.brands,
+                    coverageMatrix: snapshot.coverageMatrix,
+                    conflicts: snapshot.conflicts,
+                  });
+                  downloadCsvFile(`apex-blast-coverage-${snapshot.activeMonth}.csv`, csv);
+                  setNotice({
+                    type: 'success',
+                    message: `Exported apex-blast-coverage-${snapshot.activeMonth}.csv`,
+                  });
+                }}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-line bg-surface rounded hover:bg-surface-subtle text-ink"
               >
                 <Download className="w-3.5 h-3.5" />
                 Coverage CSV
-              </a>
+              </button>
             </div>
           </div>
 
@@ -474,17 +519,17 @@ export function RosterWorkspace({ initialSnapshot }: RosterWorkspaceProps) {
           {activeTab === 'roster' && (
             <RosterViews
               snapshot={snapshot}
-              busy={busy}
+              busy={false}
               onSaveCell={async (payload) => {
-                await runAction(
+                await applyMutation(
                   `Updated schedule cell for ${payload.workDate} and re-validated coverage.`,
-                  () => apiCall('/api/roster/cell', 'PATCH', payload)
+                  (curr) => ({ nextState: updateRosterCellInState(curr, payload) })
                 );
               }}
               onResolveConflict={async (payload) => {
-                await runAction(
-                  `Applied resolution on ${payload.workDate} and persisted to PostgreSQL.`,
-                  () => apiCall('/api/roster/resolve', 'POST', payload)
+                await applyMutation(
+                  `Applied resolution on ${payload.workDate} and updated roster.`,
+                  (curr) => ({ nextState: applyConflictResolutionInState(curr, payload) })
                 );
               }}
               onJumpToConflicts={() => setActiveTab('conflicts')}
@@ -494,12 +539,11 @@ export function RosterWorkspace({ initialSnapshot }: RosterWorkspaceProps) {
           {activeTab === 'conflicts' && (
             <ConflictsPanel
               snapshot={snapshot}
-              busy={busy}
+              busy={false}
               onResolve={async (payload) => {
-                await runAction(
-                  `Resolved coverage gap on ${payload.workDate}.`,
-                  () => apiCall('/api/roster/resolve', 'POST', payload)
-                );
+                await applyMutation(`Resolved coverage gap on ${payload.workDate}.`, (curr) => ({
+                  nextState: applyConflictResolutionInState(curr, payload),
+                }));
               }}
             />
           )}
@@ -507,31 +551,31 @@ export function RosterWorkspace({ initialSnapshot }: RosterWorkspaceProps) {
           {activeTab === 'team' && (
             <TeamPodsPanel
               snapshot={snapshot}
-              busy={busy}
+              busy={false}
               onCreateEmployee={async (payload) => {
-                await runAction(`Created employee ${payload.fullName}.`, () =>
-                  apiCall('/api/employees', 'POST', payload)
-                );
+                await applyMutation(`Created employee ${payload.fullName}.`, (curr) => ({
+                  nextState: createEmployeeInState(curr, payload).state,
+                }));
               }}
               onUpdateEmployee={async (id, payload) => {
-                await runAction(`Updated employee profile.`, () =>
-                  apiCall(`/api/employees/${id}`, 'PATCH', payload)
-                );
+                await applyMutation(`Updated employee profile.`, (curr) => ({
+                  nextState: updateEmployeeInState(curr, id, payload),
+                }));
               }}
               onDeleteEmployee={async (id) => {
-                await runAction(`Deleted employee.`, () =>
-                  apiCall(`/api/employees/${id}`, 'DELETE')
-                );
+                await applyMutation(`Deleted employee.`, (curr) => ({
+                  nextState: deleteEmployeeInState(curr, id),
+                }));
               }}
               onCreatePod={async (payload) => {
-                await runAction(`Created pod ${payload.name}.`, () =>
-                  apiCall('/api/pods', 'POST', payload)
-                );
+                await applyMutation(`Created pod ${payload.name}.`, (curr) => ({
+                  nextState: createPodInState(curr, payload),
+                }));
               }}
               onUpdatePod={async (id, payload) => {
-                await runAction(`Updated pod settings.`, () =>
-                  apiCall(`/api/pods/${id}`, 'PATCH', payload)
-                );
+                await applyMutation(`Updated pod settings.`, (curr) => ({
+                  nextState: updatePodInState(curr, id, payload),
+                }));
               }}
               onQuickAddLeave={(empId) => {
                 setLeavePreselectEmpId(empId);
@@ -543,26 +587,29 @@ export function RosterWorkspace({ initialSnapshot }: RosterWorkspaceProps) {
           {activeTab === 'brands' && (
             <BrandsRulesPanel
               snapshot={snapshot}
-              busy={busy}
+              busy={false}
               onCreateBrand={async (payload) => {
-                await runAction(`Created brand ${payload.name}.`, () =>
-                  apiCall('/api/brands', 'POST', payload)
-                );
+                await applyMutation(`Created brand ${payload.name}.`, (curr) => ({
+                  nextState: createBrandInState(curr, payload).state,
+                }));
               }}
               onCreateProcess={async (payload) => {
-                await runAction(`Created process ${payload.code} · ${payload.name}.`, () =>
-                  apiCall('/api/processes', 'POST', payload)
+                await applyMutation(
+                  `Created process ${payload.code} · ${payload.name}.`,
+                  (curr) => ({
+                    nextState: createProcessInState(curr, payload),
+                  })
                 );
               }}
               onUpsertRule={async (payload) => {
-                await runAction(`Saved brand process operating rule.`, () =>
-                  apiCall('/api/brand-rules', 'POST', payload)
-                );
+                await applyMutation(`Saved brand process operating rule.`, (curr) => ({
+                  nextState: upsertBrandRuleInState(curr, payload),
+                }));
               }}
               onDeleteRule={async (id) => {
-                await runAction(`Removed brand process rule.`, () =>
-                  apiCall(`/api/brand-rules/${id}`, 'DELETE')
-                );
+                await applyMutation(`Removed brand process rule.`, (curr) => ({
+                  nextState: deleteBrandRuleInState(curr, id),
+                }));
               }}
             />
           )}
@@ -570,16 +617,16 @@ export function RosterWorkspace({ initialSnapshot }: RosterWorkspaceProps) {
           {activeTab === 'assignments' && (
             <AssignmentsPanel
               snapshot={snapshot}
-              busy={busy}
+              busy={false}
               onUpsertAssignment={async (payload) => {
-                await runAction(`Saved resource allocation.`, () =>
-                  apiCall('/api/assignments', 'POST', payload)
-                );
+                await applyMutation(`Saved resource allocation.`, (curr) => ({
+                  nextState: upsertAssignmentInState(curr, payload),
+                }));
               }}
               onDeleteAssignment={async (id) => {
-                await runAction(`Removed assignment.`, () =>
-                  apiCall(`/api/assignments/${id}`, 'DELETE')
-                );
+                await applyMutation(`Removed assignment.`, (curr) => ({
+                  nextState: deleteAssignmentInState(curr, id),
+                }));
               }}
             />
           )}
@@ -587,22 +634,18 @@ export function RosterWorkspace({ initialSnapshot }: RosterWorkspaceProps) {
           {activeTab === 'availability' && (
             <AvailabilityHolidaysPanel
               snapshot={snapshot}
-              busy={busy}
+              busy={false}
               preselectedEmployeeId={leavePreselectEmpId}
               onAddAvailability={async (payload) => {
-                const res = await runAction<{
-                  ok: boolean;
-                  impact: {
-                    updatedEntriesCount: number;
-                    affectedBrands: string[];
-                    exposedCriticalConflicts: number;
-                  };
-                }>(
+                const impact = await applyMutation(
                   `Logged ${payload.entryType.replace(/_/g, ' ')} and evaluated roster impact.`,
-                  () => apiCall('/api/availability', 'POST', payload)
+                  (curr) => {
+                    const res = addAvailabilityAndEvaluateImpactInState(curr, payload);
+                    return { nextState: res.state, result: res.impact };
+                  }
                 );
                 return (
-                  res?.impact ?? {
+                  impact ?? {
                     updatedEntriesCount: 0,
                     affectedBrands: [],
                     exposedCriticalConflicts: 0,
@@ -610,19 +653,19 @@ export function RosterWorkspace({ initialSnapshot }: RosterWorkspaceProps) {
                 );
               }}
               onDeleteAvailability={async (id) => {
-                await runAction(`Removed availability entry.`, () =>
-                  apiCall(`/api/availability/${id}`, 'DELETE')
-                );
+                await applyMutation(`Removed availability entry.`, (curr) => ({
+                  nextState: deleteAvailabilityInState(curr, id),
+                }));
               }}
               onCreateHoliday={async (payload) => {
-                await runAction(`Added public holiday ${payload.name}.`, () =>
-                  apiCall('/api/holidays', 'POST', payload)
-                );
+                await applyMutation(`Added public holiday ${payload.name}.`, (curr) => ({
+                  nextState: createHolidayInState(curr, payload),
+                }));
               }}
               onDeleteHoliday={async (id) => {
-                await runAction(`Removed public holiday.`, () =>
-                  apiCall(`/api/holidays/${id}`, 'DELETE')
-                );
+                await applyMutation(`Removed public holiday.`, (curr) => ({
+                  nextState: deleteHolidayInState(curr, id),
+                }));
               }}
               onJumpToConflicts={() => setActiveTab('conflicts')}
             />

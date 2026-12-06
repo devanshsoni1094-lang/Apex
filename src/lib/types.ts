@@ -250,11 +250,5 @@ export interface WorkspaceSnapshot {
   conflicts: RosterConflict[];
   coverageMatrix: DailyBrandProcessCoverage[];
   changeLogs: RosterChangeLog[];
-  dbHealth: {
-    connected: boolean;
-    provider: string;
-    initializedAt: string | null;
-    matchedEnvKey?: string | null;
-    error?: string;
-  };
+  lastSavedAt: string;
 }
