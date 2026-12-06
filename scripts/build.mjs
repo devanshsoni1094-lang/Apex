@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 
-const hasDb = Boolean(
-  process.env.DATABASE_URL ||
-    process.env.POSTGRES_URL ||
-    process.env.POSTGRES_PRISMA_URL
+const hasDb = Object.values(process.env).some(
+  (v) =>
+    typeof v === 'string' &&
+    (v.trim().startsWith('postgres://') || v.trim().startsWith('postgresql://'))
 );
 
 function runNodeBin(binRelativePath, args) {
@@ -18,11 +18,11 @@ function runNodeBin(binRelativePath, args) {
 }
 
 if (hasDb) {
-  console.log('[build] Database URL detected — running idempotent migration & seed check...');
+  console.log('[build] PostgreSQL URL detected — running idempotent migration & seed check...');
   const tsxBin = path.join(process.cwd(), 'node_modules', 'tsx', 'dist', 'cli.mjs');
   runNodeBin(tsxBin, ['scripts/migrate-and-seed.ts']);
 } else {
-  console.log('[build] No DATABASE_URL at build time — skipping pre-build migration (will auto-initialize on first request).');
+  console.log('[build] No PostgreSQL connection env var at build time — skipping pre-build migration (will auto-initialize on first request).');
 }
 
 console.log('[build] Running Next.js production build...');

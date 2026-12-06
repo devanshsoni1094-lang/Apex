@@ -254,6 +254,7 @@ export interface WorkspaceSnapshot {
     connected: boolean;
     provider: string;
     initializedAt: string | null;
+    matchedEnvKey?: string | null;
     error?: string;
   };
 }

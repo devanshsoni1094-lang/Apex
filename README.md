@@ -6,13 +6,14 @@ A unified **Next.js + PostgreSQL** operational roster platform built for multi-b
 
 ## One-Click Deployment (Single Vercel Project)
 
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fdevanshsoni1094-lang%2FApex&project-name=apex-blast&repository-name=apex-blast&products=%5B%7B%22type%22%3A%22integration%22%2C%22protocol%22%3A%22storage%22%2C%22productSlug%22%3A%22neon%22%2C%22integrationSlug%22%3A%22neon%22%7D%5D)
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fdevanshsoni1094-lang%2FApex&project-name=apex-blast&repository-name=apex-blast&stores=%5B%7B%22type%22%3A%22integration%22%2C%22protocol%22%3A%22storage%22%2C%22productSlug%22%3A%22neon%22%2C%22integrationSlug%22%3A%22neon%22%7D%5D)
 
 ### What Happens When You Click Deploy
-1. Vercel imports `devanshsoni1094-lang/Apex` as a single Next.js project and prompts once to authorize/attach a **Neon PostgreSQL** database (`DATABASE_URL` / `POSTGRES_URL` is injected automatically).
-2. `npm run build` runs `scripts/build.mjs`, which checks for `DATABASE_URL` and safely runs idempotent DDL migrations + baseline seeding before running `next build`.
-3. On first request (or if the database was attached after build), `ensureDatabaseInitialized()` runs under a PostgreSQL transaction advisory lock (`pg_advisory_xact_lock`) to create tables and seed realistic sample data once without ever overwriting existing records.
-4. Opening `/` immediately opens the live **APEX BLAST** dashboard with 32 employees, 4 pods, 20 D2C brands, 5 processes, operating calendars, public holidays, approved leaves, and a generated current-month roster.
+1. Vercel imports `devanshsoni1094-lang/Apex` as a single Next.js project and prompts once to authorize/attach a **Neon PostgreSQL** storage integration (injecting `DATABASE_URL` / `POSTGRES_URL` or any prefixed `*_DATABASE_URL` automatically).
+2. If you imported the repository directly inside Vercel Dashboard instead of using the button above: open your Vercel Project → **Storage** → **Create Database** → select **Neon Serverless Postgres** (or **Supabase**), connect it to Production & Preview, and click **Redeploy**.
+3. `npm run build` runs `scripts/build.mjs`, which checks for any PostgreSQL connection variable and safely runs idempotent DDL migrations + baseline seeding before running `next build`.
+4. On first request (or if the database was attached after build), `ensureDatabaseInitialized()` runs under a PostgreSQL transaction advisory lock (`pg_advisory_xact_lock`) to create tables and seed realistic sample data once without ever overwriting existing records.
+5. Opening `/` immediately opens the live **APEX BLAST** dashboard with 32 employees, 4 pods, 20 D2C brands, 5 processes, operating calendars, public holidays, approved leaves, and a generated current-month roster.
 
 ---
 

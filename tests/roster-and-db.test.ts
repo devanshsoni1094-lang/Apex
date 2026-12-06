@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
-import type { QueryResult, SqlExecutor } from '@/lib/db/client';
+import { resolvePostgresConnection, type QueryResult, type SqlExecutor } from '@/lib/db/client';
 import { initializeDatabaseWithExecutor } from '@/lib/db/init';
 import {
   addAvailabilityAndEvaluateImpact,
@@ -336,5 +336,24 @@ describe('APEX BLAST End-to-End PostgreSQL, Scheduling & Impact Suite', () => {
     });
     expect(covCsv).toContain('COVERAGE');
     expect(covCsv).toContain('CONFLICT');
+  });
+
+  it('6. Auto-discovers standard and prefixed Vercel Postgres env vars while ignoring non-postgres URLs', () => {
+    const saved = { ...process.env };
+    try {
+      delete process.env.DATABASE_URL;
+      delete process.env.POSTGRES_URL;
+      delete process.env.POSTGRES_PRISMA_URL;
+      delete process.env.DATABASE_URL_UNPOOLED;
+      delete process.env.POSTGRES_URL_NON_POOLING;
+      process.env.PRISMA_DATABASE_URL = 'prisma+postgres://accelerate.prisma-data.net/?api_key=abc';
+      process.env.STORAGE_DATABASE_URL = 'postgresql://user:pass@ep-cool-sky.neon.tech/neondb?sslmode=require';
+
+      const found = resolvePostgresConnection();
+      expect(found.envKey).toBe('STORAGE_DATABASE_URL');
+      expect(found.url).toContain('neon.tech');
+    } finally {
+      process.env = saved;
+    }
   });
 });

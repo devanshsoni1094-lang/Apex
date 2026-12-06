@@ -155,17 +155,39 @@ export function RosterWorkspace({ initialSnapshot }: RosterWorkspaceProps) {
             </h1>
           </div>
           <p className="text-xs text-ink-secondary leading-relaxed">
-            This deployment requires a persistent PostgreSQL database (<code className="font-mono">DATABASE_URL</code> or{' '}
-            <code className="font-mono">POSTGRES_URL</code>). In-memory and temporary file storage
-            are disabled so production changes always persist across requests and refreshes.
+            This deployment requires a persistent PostgreSQL database (auto-detects{' '}
+            <code className="font-mono">DATABASE_URL</code>,{' '}
+            <code className="font-mono">POSTGRES_URL</code>, or any Vercel Storage prefixed{' '}
+            <code className="font-mono">*_DATABASE_URL</code>). In-memory and temporary file
+            storage are disabled so roster changes always persist across reloads.
           </p>
-          <div className="bg-red-50 border border-red-200 rounded p-3 text-xs text-red-800 font-mono">
+          <div className="bg-red-50 border border-red-200 rounded p-3 text-xs text-red-800 font-mono break-words">
             {snapshot.dbHealth.error || 'DATABASE_URL environment variable not detected.'}
+            {snapshot.dbHealth.matchedEnvKey && (
+              <div className="mt-1 text-[11px] text-red-700">
+                Detected env key: {snapshot.dbHealth.matchedEnvKey}
+              </div>
+            )}
           </div>
-          <div className="text-xs text-ink-secondary space-y-1">
-            <p className="font-semibold text-ink">Quick Setup:</p>
-            <p>1. Attach Neon Postgres (or Supabase) in your Vercel Project Storage / Integrations.</p>
-            <p>2. Redeploy or reload this page — schema migrations and the 32-employee sample dataset initialize automatically on first request.</p>
+          <div className="text-xs text-ink-secondary space-y-1.5 bg-surface-subtle border border-line rounded p-3">
+            <p className="font-semibold text-ink">If deployed on Vercel:</p>
+            <p>1. Open your Vercel project → <strong>Storage</strong> tab → <strong>Create Database</strong> → select <strong>Neon Serverless Postgres</strong> (or Supabase).</p>
+            <p>2. Connect the database to <strong>Production</strong> &amp; <strong>Preview</strong>, then go to <strong>Deployments</strong> → <strong>Redeploy</strong>.</p>
+            <p className="font-semibold text-ink pt-1.5">If running locally:</p>
+            <p>Add <code className="font-mono">DATABASE_URL=&quot;postgresql://...&quot;</code> to <code className="font-mono">.env.local</code> and restart <code className="font-mono">npm run dev</code>.</p>
+          </div>
+          <div className="flex items-center justify-between pt-1">
+            <span className="text-[11px] text-ink-muted">
+              Tables and the 32-employee sample dataset seed automatically once connected.
+            </span>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-accent text-white rounded hover:bg-accent-hover"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Retry Connection
+            </button>
           </div>
         </div>
       </div>

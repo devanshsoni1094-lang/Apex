@@ -16,24 +16,75 @@ export interface SqlExecutor {
 export class DatabaseNotConfiguredError extends Error {
   constructor() {
     super(
-      'PostgreSQL connection string is not configured. Set DATABASE_URL (or POSTGRES_URL) in environment variables.'
+      'No PostgreSQL connection variable was found. Connect Neon / Supabase / Postgres in Vercel Storage (or set DATABASE_URL in .env.local) and redeploy.'
     );
     this.name = 'DatabaseNotConfiguredError';
   }
 }
 
+const PRIORITY_ENV_KEYS = [
+  'DATABASE_URL',
+  'POSTGRES_URL',
+  'POSTGRES_PRISMA_URL',
+  'DATABASE_URL_UNPOOLED',
+  'POSTGRES_URL_NON_POOLING',
+  'NEON_DATABASE_URL',
+  'SUPABASE_POSTGRES_URL',
+  'SUPABASE_DB_URL',
+  'POSTGRESQL_URL',
+] as const;
+
+const PREFIXED_KEY_PATTERN =
+  /^(.*_)?(DATABASE_URL|POSTGRES_URL|POSTGRES_PRISMA_URL|DATABASE_URL_UNPOOLED|POSTGRES_URL_NON_POOLING|POSTGRESQL_URL|DB_URL)$/i;
+
+function isPostgresUrl(val: string | undefined): val is string {
+  if (!val) return false;
+  const trimmed = val.trim();
+  return trimmed.startsWith('postgres://') || trimmed.startsWith('postgresql://');
+}
+
+export function resolvePostgresConnection(): {
+  url: string | null;
+  envKey: string | null;
+} {
+  for (const key of PRIORITY_ENV_KEYS) {
+    const val = process.env[key];
+    if (isPostgresUrl(val)) {
+      return { url: val.trim(), envKey: key };
+    }
+  }
+
+  // Support custom Vercel Marketplace / Storage prefixes (e.g., STORAGE_DATABASE_URL, APEX_POSTGRES_URL, NEON_DATABASE_URL)
+  const sortedKeys = Object.keys(process.env).sort();
+  for (const key of sortedKeys) {
+    if (PREFIXED_KEY_PATTERN.test(key)) {
+      const val = process.env[key];
+      if (isPostgresUrl(val)) {
+        return { url: val.trim(), envKey: key };
+      }
+    }
+  }
+
+  // Last-resort scan for any PostgreSQL URI env variable
+  for (const key of sortedKeys) {
+    const val = process.env[key];
+    if (isPostgresUrl(val)) {
+      return { url: val.trim(), envKey: key };
+    }
+  }
+
+  return { url: null, envKey: null };
+}
+
 export function getConnectionString(): string | null {
-  return (
-    process.env.DATABASE_URL ||
-    process.env.POSTGRES_URL ||
-    process.env.POSTGRES_PRISMA_URL ||
-    null
-  );
+  return resolvePostgresConnection().url;
 }
 
 declare global {
   // eslint-disable-next-line no-var
   var __apexBlastPgPool: Pool | undefined;
+  // eslint-disable-next-line no-var
+  var __apexBlastPoolUrl: string | undefined;
 }
 
 function createPgPool(connectionString: string): Pool {
@@ -56,8 +107,9 @@ export function getPgPool(): Pool {
   if (!conn) {
     throw new DatabaseNotConfiguredError();
   }
-  if (!global.__apexBlastPgPool) {
+  if (!global.__apexBlastPgPool || global.__apexBlastPoolUrl !== conn) {
     global.__apexBlastPgPool = createPgPool(conn);
+    global.__apexBlastPoolUrl = conn;
   }
   return global.__apexBlastPgPool;
 }

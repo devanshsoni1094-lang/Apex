@@ -1,4 +1,4 @@
-import { getConnectionString, getDbExecutor, type SqlExecutor } from './client';
+import { getDbExecutor, resolvePostgresConnection, type SqlExecutor } from './client';
 import { migrateSchema } from './schema';
 import { buildSeedBundle } from './seed-data';
 import { generateMonthlyRoster } from '../engine/scheduler';
@@ -274,16 +274,18 @@ export async function ensureDatabaseInitialized(): Promise<{
   connected: boolean;
   provider: string;
   initializedAt: string | null;
+  matchedEnvKey: string | null;
   error?: string;
 }> {
-  const conn = getConnectionString();
+  const { url: conn, envKey } = resolvePostgresConnection();
   if (!conn) {
     return {
       connected: false,
       provider: 'PostgreSQL (Unconfigured)',
       initializedAt: null,
+      matchedEnvKey: null,
       error:
-        'DATABASE_URL is not set. Connect Neon / Supabase / PostgreSQL via Vercel or .env.local.',
+        'DATABASE_URL / POSTGRES_URL is not configured on this deployment. Attach Neon Postgres (or Supabase) in Vercel Storage and redeploy.',
     };
   }
 
@@ -315,6 +317,7 @@ export async function ensureDatabaseInitialized(): Promise<{
       connected: true,
       provider,
       initializedAt: result.initializedAt,
+      matchedEnvKey: envKey,
     };
   } catch (err) {
     global.__apexBlastInitPromise = undefined;
@@ -323,6 +326,7 @@ export async function ensureDatabaseInitialized(): Promise<{
       connected: false,
       provider,
       initializedAt: null,
+      matchedEnvKey: envKey,
       error: err instanceof Error ? err.message : 'Failed to initialize PostgreSQL database',
     };
   }
