@@ -2,11 +2,10 @@
 
 import React, { useMemo, useState } from 'react';
 import {
-  AlertTriangle,
+  AlertCircle,
   Building2,
   CalendarDays,
   CheckCircle2,
-  Edit3,
   Layers,
   Search,
   User,
@@ -38,7 +37,6 @@ export type StakeholderView = 'company' | 'pod' | 'brand' | 'process' | 'employe
 
 interface RosterViewsProps {
   snapshot: WorkspaceSnapshot;
-  busy: boolean;
   onSaveCell: (payload: {
     monthKey: string;
     employeeId: string;
@@ -62,7 +60,6 @@ interface RosterViewsProps {
 
 export function RosterViews({
   snapshot,
-  busy,
   onSaveCell,
   onResolveConflict,
   onJumpToConflicts,
@@ -70,20 +67,17 @@ export function RosterViews({
   const [view, setView] = useState<StakeholderView>('company');
   const [search, setSearch] = useState('');
   const [selectedPodId, setSelectedPodId] = useState<string>('ALL');
-  const [selectedBrandId, setSelectedBrandId] = useState<string>('ALL');
   const [selectedProcessId, setSelectedProcessId] = useState<string>('ALL');
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>(
     snapshot.employees[0]?.id ?? ''
   );
 
-  // Manual cell edit drawer state
   const [editingTarget, setEditingTarget] = useState<{
     employee: Employee;
     workDate: string;
     entry: RosterEntry | null;
   } | null>(null);
 
-  // Quick gap inspector modal in Brand-wise view
   const [inspectGap, setInspectGap] = useState<RosterConflict | null>(null);
 
   const monthDays = useMemo(() => getDaysInMonth(snapshot.activeMonth), [snapshot.activeMonth]);
@@ -110,15 +104,20 @@ export function RosterViews({
     return map;
   }, [snapshot.rosterEntries]);
 
+  const criticalConflicts = useMemo(
+    () => snapshot.conflicts.filter((c) => c.severity === 'CRITICAL'),
+    [snapshot.conflicts]
+  );
+
   const conflictByRuleDate = useMemo(() => {
     const map = new Map<string, RosterConflict>();
-    for (const c of snapshot.conflicts) {
-      if (c.brandId && c.processId && c.severity === 'CRITICAL') {
+    for (const c of criticalConflicts) {
+      if (c.brandId && c.processId) {
         map.set(`${c.brandId}::${c.processId}::${c.workDate}`, c);
       }
     }
     return map;
-  }, [snapshot.conflicts]);
+  }, [criticalConflicts]);
 
   const coverageLookup = useMemo(() => {
     const map = new Map<string, DailyBrandProcessCoverage>();
@@ -144,17 +143,14 @@ export function RosterViews({
     return snapshot.employees.filter((e) => {
       if (selectedPodId !== 'ALL' && e.podId !== selectedPodId) return false;
       if (q) {
-        const podName = podMap.get(e.podId)?.name.toLowerCase() ?? '';
-        const matches =
+        return (
           e.fullName.toLowerCase().includes(q) ||
-          e.employeeCode.toLowerCase().includes(q) ||
-          e.roleTitle.toLowerCase().includes(q) ||
-          podName.includes(q);
-        if (!matches) return false;
+          e.employeeCode.toLowerCase().includes(q)
+        );
       }
       return true;
     });
-  }, [snapshot.employees, selectedPodId, search, podMap]);
+  }, [snapshot.employees, selectedPodId, search]);
 
   const activeEmployeeForIndividualView = useMemo(() => {
     return employeeMap.get(selectedEmployeeId) ?? snapshot.employees[0] ?? null;
@@ -169,14 +165,12 @@ export function RosterViews({
         const proc = processMap.get(r.processId);
         if (!brand || !proc) return false;
         if (selectedPodId !== 'ALL' && brand.podId !== selectedPodId) return false;
-        if (selectedBrandId !== 'ALL' && brand.id !== selectedBrandId) return false;
         if (selectedProcessId !== 'ALL' && proc.id !== selectedProcessId) return false;
         if (q) {
           return (
             brand.name.toLowerCase().includes(q) ||
             brand.code.toLowerCase().includes(q) ||
-            proc.name.toLowerCase().includes(q) ||
-            proc.code.toLowerCase().includes(q)
+            proc.name.toLowerCase().includes(q)
           );
         }
         return true;
@@ -189,30 +183,44 @@ export function RosterViews({
           processMap.get(b.processId)?.code ?? ''
         );
       });
-  }, [
-    snapshot.brandProcessRules,
-    brandMap,
-    processMap,
-    selectedPodId,
-    selectedBrandId,
-    selectedProcessId,
-    search,
-  ]);
+  }, [snapshot.brandProcessRules, brandMap, processMap, selectedPodId, selectedProcessId, search]);
 
   const hasEntries = snapshot.rosterEntries.length > 0;
 
   return (
-    <div className="space-y-3">
-      {/* Sub-navigation & Filters Bar */}
-      <div className="bg-surface border border-line rounded-md px-3 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-1 bg-surface-subtle p-0.5 rounded border border-line">
+    <div className="space-y-4">
+      {/* Simple Gap Alert Bar when action is needed */}
+      {hasEntries && criticalConflicts.length > 0 && (
+        <div className="bg-red-50 border border-red-200 rounded-md px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs text-red-900">
+            <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+            <span>
+              <strong>{criticalConflicts.length} coverage gap{criticalConflicts.length === 1 ? '' : 's'}</strong>{' '}
+              need attention before publishing (for example,{' '}
+              <strong>{criticalConflicts[0].brandName}</strong> on{' '}
+              <strong>{criticalConflicts[0].workDate}</strong>).
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onJumpToConflicts}
+            className="px-3 py-1 text-xs font-medium bg-red-700 text-white rounded hover:bg-red-800"
+          >
+            Fix Coverage Gaps
+          </button>
+        </div>
+      )}
+
+      {/* Clean View Switcher & Simple Filters */}
+      <div className="bg-surface border border-line rounded-md px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1 bg-surface-subtle p-1 rounded border border-line">
           {(
             [
-              { id: 'company', label: 'Company-Wide', icon: Users },
-              { id: 'pod', label: 'Pod-Wise', icon: Layers },
-              { id: 'brand', label: 'Brand-Wise', icon: Building2 },
-              { id: 'process', label: 'Process-Wise', icon: CalendarDays },
-              { id: 'employee', label: 'Employee-Wise', icon: User },
+              { id: 'company', label: 'All Team', icon: Users },
+              { id: 'pod', label: 'By Pod', icon: Layers },
+              { id: 'brand', label: 'By Brand', icon: Building2 },
+              { id: 'process', label: 'By Process', icon: CalendarDays },
+              { id: 'employee', label: 'Individual', icon: User },
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -222,7 +230,7 @@ export function RosterViews({
                 key={tab.id}
                 type="button"
                 onClick={() => setView(tab.id)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded transition-colors ${
                   active
                     ? 'bg-surface text-ink border border-line shadow-sm'
                     : 'text-ink-secondary hover:text-ink'
@@ -236,42 +244,29 @@ export function RosterViews({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filter staff, brand, process..."
-              className="pl-7 pr-2.5 py-1 text-xs bg-surface border border-line rounded focus:outline-none focus:border-accent w-48"
-            />
-          </div>
+          {view !== 'employee' && (
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={view === 'brand' || view === 'process' ? 'Search brand...' : 'Search employee...'}
+                className="pl-8 pr-3 py-1.5 text-xs bg-surface border border-line rounded focus:outline-none focus:border-accent w-48"
+              />
+            </div>
+          )}
 
           {(view === 'company' || view === 'pod' || view === 'brand') && (
             <select
               value={selectedPodId}
               onChange={(e) => setSelectedPodId(e.target.value)}
-              className="text-xs bg-surface border border-line rounded px-2 py-1 text-ink focus:outline-none focus:border-accent"
+              className="text-xs bg-surface border border-line rounded px-2.5 py-1.5 text-ink"
             >
-              <option value="ALL">All Pods ({snapshot.pods.length})</option>
+              <option value="ALL">All Pods</option>
               {snapshot.pods.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.code} · {p.name.split('·')[0].trim()}
-                </option>
-              ))}
-            </select>
-          )}
-
-          {view === 'brand' && (
-            <select
-              value={selectedBrandId}
-              onChange={(e) => setSelectedBrandId(e.target.value)}
-              className="text-xs bg-surface border border-line rounded px-2 py-1 text-ink focus:outline-none focus:border-accent"
-            >
-              <option value="ALL">All Brands ({snapshot.brands.length})</option>
-              {snapshot.brands.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.code} · {b.name}
+                  {p.name.split('·')[0].trim()}
                 </option>
               ))}
             </select>
@@ -281,12 +276,12 @@ export function RosterViews({
             <select
               value={selectedProcessId}
               onChange={(e) => setSelectedProcessId(e.target.value)}
-              className="text-xs bg-surface border border-line rounded px-2 py-1 text-ink focus:outline-none focus:border-accent"
+              className="text-xs bg-surface border border-line rounded px-2.5 py-1.5 text-ink"
             >
-              <option value="ALL">All Processes ({snapshot.processes.length})</option>
+              <option value="ALL">All Processes</option>
               {snapshot.processes.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.code} · {p.name}
+                  {p.name} ({p.code})
                 </option>
               ))}
             </select>
@@ -296,11 +291,11 @@ export function RosterViews({
             <select
               value={activeEmployeeForIndividualView?.id ?? ''}
               onChange={(e) => setSelectedEmployeeId(e.target.value)}
-              className="text-xs bg-surface border border-line rounded px-2 py-1 text-ink focus:outline-none focus:border-accent"
+              className="text-xs bg-surface border border-line rounded px-2.5 py-1.5 text-ink"
             >
               {snapshot.employees.map((e) => (
                 <option key={e.id} value={e.id}>
-                  {e.employeeCode} · {e.fullName}
+                  {e.fullName} ({e.employeeCode})
                 </option>
               ))}
             </select>
@@ -308,62 +303,57 @@ export function RosterViews({
         </div>
       </div>
 
-      {/* Legend Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-ink-secondary">
-        <div className="flex flex-wrap items-center gap-3">
+      {/* Simple Color Key */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-ink-secondary">
+        <div className="flex flex-wrap items-center gap-4">
           <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block w-4 h-4 text-[10px] font-mono font-semibold text-center leading-4 rounded border bg-emerald-50 text-emerald-900 border-emerald-200">
+            <span className="inline-block px-1.5 py-0.5 text-[10px] font-medium rounded border bg-emerald-50 text-emerald-900 border-emerald-200">
               W
             </span>
             Working
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block w-4 h-4 text-[10px] font-mono font-semibold text-center leading-4 rounded border bg-slate-100 text-slate-600 border-slate-200">
-              WO
+            <span className="inline-block px-1.5 py-0.5 text-[10px] font-medium rounded border bg-slate-100 text-slate-600 border-slate-200">
+              Off
             </span>
             Weekly Off
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block w-4 h-4 text-[10px] font-mono font-semibold text-center leading-4 rounded border bg-sky-50 text-sky-800 border-sky-200">
-              PH
+            <span className="inline-block px-1.5 py-0.5 text-[10px] font-medium rounded border bg-sky-50 text-sky-800 border-sky-200">
+              Hol
             </span>
             Public Holiday
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block w-4 h-4 text-[10px] font-mono font-semibold text-center leading-4 rounded border bg-amber-50 text-amber-900 border-amber-200">
-              PL
+            <span className="inline-block px-1.5 py-0.5 text-[10px] font-medium rounded border bg-amber-50 text-amber-900 border-amber-200">
+              Lv / CO
             </span>
-            Planned Leave / CO
+            Leave / Comp-Off
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block w-4 h-4 text-[10px] font-mono font-semibold text-center leading-4 rounded border bg-red-50 text-red-800 border-red-200">
-              UA
+            <span className="inline-block px-1.5 py-0.5 text-[10px] font-medium rounded border bg-red-50 text-red-800 border-red-200">
+              Away
             </span>
             Unavailable / Gap
           </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="inline-block w-1.5 h-1.5 rounded-full bg-accent" />
-            Manual override
-          </span>
         </div>
-        <span className="text-ink-muted">
-          Click any cell to edit schedule or inspect coverage resolution
+        <span className="text-[11px] text-ink-muted">
+          Click any day cell to edit or assign coverage
         </span>
       </div>
 
       {!hasEntries && (
-        <div className="bg-surface border border-line rounded-md p-6 text-center">
+        <div className="bg-surface border border-line rounded-md p-8 text-center">
           <p className="text-sm font-medium text-ink">
-            No roster generated yet for {snapshot.activeMonth}.
+            No schedule generated yet for {snapshot.activeMonth}.
           </p>
           <p className="text-xs text-ink-muted mt-1">
-            Click &ldquo;Generate Roster&rdquo; in the top bar to compute schedules across all pods,
-            brands, processes, weekly offs, and approved leaves.
+            Click &ldquo;Generate Roster&rdquo; above to create the monthly schedule.
           </p>
         </div>
       )}
 
-      {/* COMPANY-WIDE VIEW */}
+      {/* ALL TEAM VIEW */}
       {hasEntries && view === 'company' && (
         <EmployeeRosterMatrix
           employees={filteredEmployees}
@@ -376,7 +366,7 @@ export function RosterViews({
         />
       )}
 
-      {/* POD-WISE VIEW */}
+      {/* BY POD VIEW */}
       {hasEntries && view === 'pod' && (
         <div className="space-y-4">
           {snapshot.pods
@@ -384,62 +374,35 @@ export function RosterViews({
             .map((pod) => {
               const podEmps = filteredEmployees.filter((e) => e.podId === pod.id);
               const podLead = pod.leadEmployeeId ? employeeMap.get(pod.leadEmployeeId) : null;
-              const podBrands = snapshot.brands.filter((b) => b.podId === pod.id);
-              const podCov = snapshot.coverageMatrix.filter(
-                (c) => c.podId === pod.id && c.isOperatingDay
-              );
-              const coveredCells = podCov.filter((c) => c.status === 'COVERED').length;
-              const covPct =
-                podCov.length > 0 ? Math.round((coveredCells / podCov.length) * 1000) / 10 : 100;
-              const podCriticals = snapshot.conflicts.filter(
-                (c) =>
-                  c.severity === 'CRITICAL' &&
-                  c.brandId &&
-                  brandMap.get(c.brandId)?.podId === pod.id
+              const podCriticals = criticalConflicts.filter(
+                (c) => c.brandId && brandMap.get(c.brandId)?.podId === pod.id
               ).length;
 
               return (
                 <div key={pod.id} className="bg-surface border border-line rounded-md overflow-hidden">
                   <div className="px-4 py-2.5 bg-surface-subtle border-b border-line flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-[11px] font-semibold px-1.5 py-0.5 rounded bg-surface border border-line text-ink">
-                          {pod.code}
-                        </span>
-                        <h3 className="text-sm font-semibold text-ink">{pod.name}</h3>
-                      </div>
-                      <p className="text-xs text-ink-muted mt-0.5">
-                        Pod Lead:{' '}
-                        <span className="font-medium text-ink">
-                          {podLead ? `${podLead.fullName} (${podLead.employeeCode})` : 'Unassigned'}
-                        </span>{' '}
-                        · {podEmps.length} staff · {podBrands.length} brands (
-                        {podBrands.map((b) => b.code).join(', ')})
+                      <h3 className="text-sm font-semibold text-ink">{pod.name}</h3>
+                      <p className="text-xs text-ink-muted">
+                        Lead: <strong className="text-ink">{podLead?.fullName ?? 'Unassigned'}</strong> ·{' '}
+                        {podEmps.length} team members
                       </p>
                     </div>
-                    <div className="flex items-center gap-3 text-xs tabular-nums">
-                      <span className="text-ink-secondary">
-                        SLA Coverage:{' '}
-                        <strong className={covPct === 100 ? 'text-emerald-700' : 'text-amber-700'}>
-                          {covPct}%
-                        </strong>
+                    {podCriticals > 0 ? (
+                      <button
+                        type="button"
+                        onClick={onJumpToConflicts}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-red-200 bg-red-50 text-red-800 text-xs font-medium"
+                      >
+                        <AlertCircle className="w-3.5 h-3.5" />
+                        {podCriticals} gaps
+                      </button>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs font-medium">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Fully Covered
                       </span>
-                      {podCriticals > 0 ? (
-                        <button
-                          type="button"
-                          onClick={onJumpToConflicts}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-red-200 bg-red-50 text-red-800 font-medium"
-                        >
-                          <AlertTriangle className="w-3 h-3" />
-                          {podCriticals} gaps
-                        </button>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-200 bg-emerald-50 text-emerald-800 font-medium">
-                          <CheckCircle2 className="w-3 h-3" />
-                          100% Covered
-                        </span>
-                      )}
-                    </div>
+                    )}
                   </div>
                   <EmployeeRosterMatrix
                     employees={podEmps}
@@ -459,50 +422,25 @@ export function RosterViews({
         </div>
       )}
 
-      {/* BRAND-WISE & PROCESS-WISE COVERAGE MATRIX */}
+      {/* BY BRAND / BY PROCESS COVERAGE MATRIX */}
       {hasEntries && (view === 'brand' || view === 'process') && (
         <div className="bg-surface border border-line rounded-md overflow-hidden">
-          <div className="px-4 py-2.5 bg-surface-subtle border-b border-line flex items-center justify-between">
-            <div>
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-secondary">
-                {view === 'brand'
-                  ? 'Brand & Process Daily Coverage Matrix'
-                  : 'Process-Wise Staffing & SLA Matrix'}
-              </h3>
-              <p className="text-[11px] text-ink-muted">
-                Each cell shows scheduled/required headcount. Click any red gap cell to view or
-                apply instant backup resolution.
-              </p>
-            </div>
-            <span className="text-xs text-ink-secondary tabular-nums">
-              {filteredRules.length} active brand-process tracks
-            </span>
-          </div>
-
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-xs">
               <thead>
                 <tr className="bg-surface-subtle border-b border-line text-[11px] text-ink-secondary">
-                  <th className="sticky left-0 z-20 bg-surface-subtle text-left font-semibold px-3 py-2 border-r border-line min-w-[260px]">
-                    Brand · Process · Calendar
-                  </th>
-                  <th className="text-center font-semibold px-2 py-2 border-r border-line whitespace-nowrap">
-                    Staff Model
+                  <th className="sticky left-0 z-20 bg-surface-subtle text-left font-semibold px-3 py-2.5 border-r border-line min-w-[250px]">
+                    Brand &amp; Process
                   </th>
                   {monthDays.map((date) => {
                     const dow = getDayOfWeek(date);
                     const holiday = holidayMap.get(date);
-                    const isSun = dow === 0;
                     return (
                       <th
                         key={date}
                         title={holiday ? `Public Holiday: ${holiday.name}` : date}
-                        className={`text-center font-medium px-1 py-1.5 border-r border-line min-w-[34px] tabular-nums ${
-                          holiday
-                            ? 'bg-sky-50 text-sky-900'
-                            : isSun
-                            ? 'bg-slate-100 text-slate-700'
-                            : ''
+                        className={`text-center font-medium px-1 py-1.5 border-r border-line min-w-[36px] tabular-nums ${
+                          holiday ? 'bg-sky-50 text-sky-900' : dow === 0 ? 'bg-slate-100' : ''
                         }`}
                       >
                         <div className="text-[10px] text-ink-muted leading-none">
@@ -519,43 +457,15 @@ export function RosterViews({
                   const brand = brandMap.get(rule.brandId)!;
                   const proc = processMap.get(rule.processId)!;
                   const assignedEmps = brandAssignmentCounts.get(brand.id)?.size ?? 0;
-                  const staffLabel = assignedEmps <= 1 ? 'Single' : `Multi (${assignedEmps})`;
 
                   return (
                     <tr key={rule.id} className="border-b border-line hover:bg-surface-subtle/50">
-                      <td className="sticky left-0 z-10 bg-surface px-3 py-1.5 border-r border-line">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-mono text-[10px] font-semibold px-1 py-0.5 rounded bg-surface-muted border border-line text-ink">
-                                {brand.code}
-                              </span>
-                              <span className="font-medium text-ink truncate">{brand.name}</span>
-                            </div>
-                            <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-ink-muted">
-                              <span className="font-mono font-semibold text-accent">
-                                {proc.code}
-                              </span>
-                              <span>·</span>
-                              <span>{CALENDAR_MODE_SHORT[rule.calendarMode]}</span>
-                              <span>·</span>
-                              <span className="tabular-nums">
-                                Min {rule.minCoverageWeekday}/{rule.minCoverageWeekend}
-                              </span>
-                            </div>
-                          </div>
+                      <td className="sticky left-0 z-10 bg-surface px-3 py-2 border-r border-line">
+                        <div className="font-medium text-ink">{brand.name}</div>
+                        <div className="text-[11px] text-ink-muted">
+                          {proc.name} · {CALENDAR_MODE_SHORT[rule.calendarMode]} ·{' '}
+                          {assignedEmps <= 1 ? 'Single owner' : `${assignedEmps} staff`}
                         </div>
-                      </td>
-                      <td className="text-center px-2 py-1.5 border-r border-line whitespace-nowrap">
-                        <span
-                          className={`inline-block text-[10px] font-medium px-1.5 py-0.5 rounded border ${
-                            assignedEmps <= 1
-                              ? 'bg-slate-50 text-slate-700 border-slate-200'
-                              : 'bg-blue-50 text-blue-800 border-blue-200'
-                          }`}
-                        >
-                          {staffLabel}
-                        </span>
                       </td>
                       {monthDays.map((date) => {
                         const cov = coverageLookup.get(`${brand.id}::${proc.id}::${date}`);
@@ -563,8 +473,8 @@ export function RosterViews({
                           return (
                             <td
                               key={date}
-                              title={cov?.nonOperatingReason ?? 'Non-operating'}
-                              className="text-center px-0.5 py-1 border-r border-line bg-slate-50/70 text-ink-faint font-mono text-[10px]"
+                              title={cov?.nonOperatingReason ?? 'Closed'}
+                              className="text-center px-0.5 py-1 border-r border-line bg-slate-50 text-ink-faint text-[10px]"
                             >
                               —
                             </td>
@@ -589,13 +499,13 @@ export function RosterViews({
                               }}
                               title={
                                 isGap
-                                  ? `GAP (${cov.actualCount}/${cov.requiredCount}) — Click to resolve`
-                                  : `Covered ${cov.actualCount}/${cov.requiredCount}: ${coveringNames}`
+                                  ? `Needs coverage (${cov.actualCount}/${cov.requiredCount}) — Click to assign backup`
+                                  : `Covered (${cov.actualCount}/${cov.requiredCount}): ${coveringNames}`
                               }
-                              className={`w-full h-7 rounded border font-mono text-[10px] font-semibold tabular-nums transition-colors ${
+                              className={`w-full h-7 rounded border text-[10px] font-semibold tabular-nums transition-colors ${
                                 isGap
                                   ? 'bg-red-50 text-red-800 border-red-300 hover:bg-red-100 cursor-pointer'
-                                  : 'bg-emerald-50/70 text-emerald-900 border-emerald-200 cursor-default'
+                                  : 'bg-emerald-50 text-emerald-900 border-emerald-200 cursor-default'
                               }`}
                             >
                               {cov.actualCount}/{cov.requiredCount}
@@ -612,11 +522,10 @@ export function RosterViews({
         </div>
       )}
 
-      {/* EMPLOYEE-WISE INDIVIDUAL CALENDAR VIEW */}
+      {/* INDIVIDUAL EMPLOYEE CALENDAR VIEW */}
       {hasEntries && view === 'employee' && activeEmployeeForIndividualView && (
         <EmployeeIndividualView
           employee={activeEmployeeForIndividualView}
-          monthKey={snapshot.activeMonth}
           monthDays={monthDays}
           pod={podMap.get(activeEmployeeForIndividualView.podId) ?? null}
           assignments={snapshot.assignments.filter(
@@ -636,7 +545,7 @@ export function RosterViews({
         />
       )}
 
-      {/* MANUAL CELL EDIT MODAL */}
+      {/* SIMPLE DAY EDIT MODAL */}
       {editingTarget && (
         <ManualCellEditModal
           target={editingTarget}
@@ -644,7 +553,6 @@ export function RosterViews({
           brands={snapshot.brands}
           processes={snapshot.processes}
           brandProcessRules={snapshot.brandProcessRules}
-          busy={busy}
           onClose={() => setEditingTarget(null)}
           onSave={async (payload) => {
             await onSaveCell(payload);
@@ -653,15 +561,15 @@ export function RosterViews({
         />
       )}
 
-      {/* BRAND GAP QUICK RESOLUTION MODAL */}
+      {/* SIMPLE GAP QUICK-FIX MODAL */}
       {inspectGap && (
         <div className="fixed inset-0 z-50 bg-black/30 flex items-center justify-center p-4">
-          <div className="bg-surface border border-line rounded-md shadow-lg w-full max-w-lg overflow-hidden">
-            <div className="px-4 py-3 border-b border-line flex items-center justify-between bg-red-50/50">
+          <div className="bg-surface border border-line rounded-md shadow-lg w-full max-w-md overflow-hidden">
+            <div className="px-4 py-3 border-b border-line flex items-center justify-between bg-red-50">
               <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-red-700" />
+                <AlertCircle className="w-4 h-4 text-red-700" />
                 <h3 className="text-sm font-semibold text-ink">
-                  Coverage Gap · {inspectGap.brandName} ({inspectGap.processCode})
+                  {inspectGap.brandName} · {inspectGap.workDate}
                 </h3>
               </div>
               <button
@@ -673,31 +581,26 @@ export function RosterViews({
               </button>
             </div>
             <div className="p-4 space-y-3">
-              <p className="text-xs text-ink-secondary">{inspectGap.message}</p>
-              <div className="text-xs font-semibold text-ink uppercase tracking-wide">
-                Recommended Resolutions
-              </div>
+              <p className="text-xs text-ink-secondary leading-relaxed">{inspectGap.message}</p>
+              <div className="text-xs font-semibold text-ink">Quick Backup Options</div>
               {inspectGap.resolutions.length === 0 ? (
                 <p className="text-xs text-ink-muted">
-                  No automatic backup candidates matched this shift. Edit an employee schedule
-                  manually or update shift constraints.
+                  No automatic backups found. Click any employee cell to assign manually.
                 </p>
               ) : (
                 <div className="space-y-2">
                   {inspectGap.resolutions.map((res) => (
                     <div
                       key={res.id}
-                      className="border border-line rounded p-2.5 flex items-start justify-between gap-3 bg-surface-subtle"
+                      className="border border-line rounded p-2.5 flex items-center justify-between gap-3 bg-surface-subtle"
                     >
                       <div className="min-w-0">
                         <div className="text-xs font-semibold text-ink">{res.title}</div>
-                        <p className="text-[11px] text-ink-secondary mt-0.5">{res.description}</p>
                         <p className="text-[11px] text-ink-muted mt-0.5">{res.impactSummary}</p>
                       </div>
                       {res.targetEmployeeId && inspectGap.brandId && inspectGap.processId && (
                         <button
                           type="button"
-                          disabled={busy}
                           onClick={async () => {
                             await onResolveConflict({
                               monthKey: snapshot.activeMonth,
@@ -710,9 +613,9 @@ export function RosterViews({
                             });
                             setInspectGap(null);
                           }}
-                          className="shrink-0 px-2.5 py-1 text-xs font-medium bg-accent text-white rounded hover:bg-accent-hover disabled:opacity-50"
+                          className="shrink-0 px-3 py-1.5 text-xs font-medium bg-accent text-white rounded hover:bg-accent-hover"
                         >
-                          Apply
+                          Assign
                         </button>
                       )}
                     </div>
@@ -749,26 +652,21 @@ function EmployeeRosterMatrix(props: {
       <table className="w-full border-collapse text-xs">
         <thead>
           <tr className="bg-surface-subtle border-b border-line text-[11px] text-ink-secondary">
-            <th className="sticky left-0 z-20 bg-surface-subtle text-left font-semibold px-3 py-2 border-r border-line min-w-[230px]">
+            <th className="sticky left-0 z-20 bg-surface-subtle text-left font-semibold px-3 py-2.5 border-r border-line min-w-[200px]">
               Employee
             </th>
-            <th className="text-center font-semibold px-2 py-2 border-r border-line whitespace-nowrap">
-              W / WO / LV
+            <th className="text-center font-semibold px-2 py-2.5 border-r border-line whitespace-nowrap">
+              Work / Off
             </th>
             {monthDays.map((date) => {
               const dow = getDayOfWeek(date);
               const holiday = holidayMap.get(date);
-              const isSun = dow === 0;
               return (
                 <th
                   key={date}
                   title={holiday ? `Public Holiday: ${holiday.name}` : date}
-                  className={`text-center font-medium px-0.5 py-1.5 border-r border-line min-w-[32px] tabular-nums ${
-                    holiday
-                      ? 'bg-sky-50 text-sky-900'
-                      : isSun
-                      ? 'bg-slate-100 text-slate-700'
-                      : ''
+                  className={`text-center font-medium px-0.5 py-1.5 border-r border-line min-w-[34px] tabular-nums ${
+                    holiday ? 'bg-sky-50 text-sky-900' : dow === 0 ? 'bg-slate-100' : ''
                   }`}
                 >
                   <div className="text-[10px] text-ink-muted leading-none">
@@ -788,14 +686,12 @@ function EmployeeRosterMatrix(props: {
 
             let workCount = 0;
             let offCount = 0;
-            let leaveCount = 0;
 
             for (const date of monthDays) {
               const e = entryLookup.get(`${emp.id}::${date}`);
               if (!e) continue;
               if (e.status === 'WORKING') workCount += 1;
-              else if (e.status === 'WEEKLY_OFF' || e.status === 'PUBLIC_HOLIDAY') offCount += 1;
-              else leaveCount += 1;
+              else offCount += 1;
             }
 
             return (
@@ -804,7 +700,7 @@ function EmployeeRosterMatrix(props: {
                   <tr className="bg-surface-muted border-b border-line">
                     <td
                       colSpan={monthDays.length + 2}
-                      className="sticky left-0 px-3 py-1 text-[11px] font-semibold text-ink-secondary uppercase tracking-wide"
+                      className="sticky left-0 px-3 py-1.5 text-[11px] font-semibold text-ink-secondary"
                     >
                       {pod?.name ?? emp.podId}
                     </td>
@@ -812,36 +708,25 @@ function EmployeeRosterMatrix(props: {
                 )}
                 <tr className="border-b border-line hover:bg-surface-subtle/50">
                   <td className="sticky left-0 z-10 bg-surface px-3 py-1.5 border-r border-line">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-mono text-[10px] text-ink-muted">
-                            {emp.employeeCode}
-                          </span>
-                          <span className="font-medium text-ink truncate">{emp.fullName}</span>
-                          {emp.isPodLead && (
-                            <span className="text-[9px] font-semibold uppercase px-1 py-0.2 bg-blue-50 text-accent border border-accent-border rounded">
-                              Lead
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[10px] text-ink-muted truncate">{emp.roleTitle}</div>
-                      </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-medium text-ink truncate">{emp.fullName}</span>
+                      {emp.isPodLead && (
+                        <span className="text-[10px] font-medium px-1.5 py-0.2 bg-blue-50 text-accent rounded">
+                          Lead
+                        </span>
+                      )}
                     </div>
                   </td>
-                  <td className="text-center px-2 py-1 border-r border-line font-mono text-[11px] tabular-nums whitespace-nowrap text-ink-secondary">
-                    {workCount}/{offCount}/{leaveCount}
+                  <td className="text-center px-2 py-1 border-r border-line text-[11px] tabular-nums text-ink-secondary whitespace-nowrap">
+                    {workCount}d / {offCount}d
                   </td>
                   {monthDays.map((date) => {
                     const entry = entryLookup.get(`${emp.id}::${date}`) ?? null;
                     const status = entry?.status ?? 'WORKING';
                     const dutySummary =
                       entry && entry.coveredDuties.length > 0
-                        ? entry.coveredDuties.map((d) => `${d.brandCode}:${d.processCode}`).join(', ')
-                        : 'Standby / No active duty';
-                    const prefFlag = entry?.flags.find((f) =>
-                      f.startsWith('PREFERENCE_OVERRIDDEN:')
-                    );
+                        ? entry.coveredDuties.map((d) => `${d.brandName} (${d.processCode})`).join(', ')
+                        : 'Standby';
                     const hasRisk = entry?.flags.some((f) => f.startsWith('COVERAGE_AT_RISK:'));
 
                     return (
@@ -850,16 +735,16 @@ function EmployeeRosterMatrix(props: {
                           type="button"
                           onClick={() => onCellClick(emp, date, entry)}
                           title={`${emp.fullName} · ${date} · ${STATUS_LABELS[status]}${
-                            status === 'WORKING' ? ` (${dutySummary})` : ''
-                          }${prefFlag ? ` · ${prefFlag}` : ''}`}
-                          className={`relative w-full h-7 rounded border font-mono text-[10px] font-semibold transition-colors ${
+                            status === 'WORKING' ? ` · ${dutySummary}` : ''
+                          }`}
+                          className={`relative w-full h-7 rounded border text-[10px] font-medium transition-colors ${
                             STATUS_CELL_CLASS[status]
                           } ${hasRisk ? 'ring-1 ring-red-500' : ''}`}
                         >
                           {STATUS_SHORT[status]}
                           {entry?.isManualOverride && (
                             <span
-                              title="Manual override"
+                              title="Manually edited"
                               className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-accent"
                             />
                           )}
@@ -879,7 +764,6 @@ function EmployeeRosterMatrix(props: {
 
 function EmployeeIndividualView(props: {
   employee: Employee;
-  monthKey: string;
   monthDays: string[];
   pod: WorkspaceSnapshot['pods'][number] | null;
   assignments: WorkspaceSnapshot['assignments'];
@@ -906,18 +790,16 @@ function EmployeeIndividualView(props: {
 
   const summary = useMemo(() => {
     let working = 0;
-    let weeklyOff = 0;
-    let holiday = 0;
+    let off = 0;
     let leave = 0;
     for (const d of monthDays) {
       const e = entryLookup.get(`${employee.id}::${d}`);
       if (!e) continue;
       if (e.status === 'WORKING') working += 1;
-      else if (e.status === 'WEEKLY_OFF') weeklyOff += 1;
-      else if (e.status === 'PUBLIC_HOLIDAY') holiday += 1;
+      else if (e.status === 'WEEKLY_OFF' || e.status === 'PUBLIC_HOLIDAY') off += 1;
       else leave += 1;
     }
-    return { working, weeklyOff, holiday, leave };
+    return { working, off, leave };
   }, [monthDays, entryLookup, employee.id]);
 
   return (
@@ -925,42 +807,30 @@ function EmployeeIndividualView(props: {
       <div className="lg:col-span-2 bg-surface border border-line rounded-md p-4">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-line mb-3">
           <div>
-            <div className="flex items-center gap-2">
-              <span className="font-mono text-xs px-1.5 py-0.5 rounded bg-surface-muted border border-line">
-                {employee.employeeCode}
-              </span>
-              <h3 className="text-sm font-semibold text-ink">{employee.fullName}</h3>
-              {employee.isPodLead && (
-                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-blue-50 text-accent border border-accent-border">
-                  Pod Lead
-                </span>
-              )}
-            </div>
-            <p className="text-xs text-ink-muted mt-0.5">
-              {employee.roleTitle} · {pod?.name ?? employee.podId} · {SHIFT_LABELS[employee.shiftType]}
+            <h3 className="text-sm font-semibold text-ink">
+              {employee.fullName} ({employee.employeeCode})
+            </h3>
+            <p className="text-xs text-ink-muted">
+              {pod?.name ?? employee.podId} · {SHIFT_LABELS[employee.shiftType]} ·{' '}
+              {WEEKLY_OFF_PATTERN_LABELS[employee.weeklyOffPattern]}
             </p>
           </div>
           <div className="flex items-center gap-3 text-xs tabular-nums">
             <span>
-              Work: <strong className="text-emerald-700">{summary.working}d</strong>
+              Working: <strong className="text-emerald-700">{summary.working} days</strong>
             </span>
             <span>
-              Off: <strong className="text-ink">{summary.weeklyOff}d</strong>
+              Off / Holidays: <strong>{summary.off} days</strong>
             </span>
             <span>
-              Holidays: <strong className="text-sky-700">{summary.holiday}d</strong>
-            </span>
-            <span>
-              Leaves: <strong className="text-amber-700">{summary.leave}d</strong>
+              Leaves: <strong className="text-amber-700">{summary.leave} days</strong>
             </span>
           </div>
         </div>
 
-        <div className="grid grid-cols-7 gap-1.5 text-center text-[11px] font-semibold text-ink-secondary mb-1.5">
+        <div className="grid grid-cols-7 gap-1.5 text-center text-[11px] font-medium text-ink-secondary mb-1.5">
           {DAY_NAMES_SHORT.map((d) => (
-            <div key={d} className="py-1">
-              {d}
-            </div>
+            <div key={d}>{d}</div>
           ))}
         </div>
         <div className="grid grid-cols-7 gap-1.5">
@@ -976,31 +846,18 @@ function EmployeeIndividualView(props: {
                 key={date}
                 type="button"
                 onClick={() => onCellClick(date, entry)}
-                className={`h-20 p-1.5 rounded border text-left flex flex-col justify-between transition-colors ${STATUS_CELL_CLASS[status]}`}
+                className={`h-20 p-2 rounded border text-left flex flex-col justify-between transition-colors ${STATUS_CELL_CLASS[status]}`}
               >
-                <div className="flex items-center justify-between w-full">
-                  <span className="font-mono text-[11px] font-semibold tabular-nums">
-                    {date.slice(8, 10)}
-                  </span>
-                  <span className="font-mono text-[10px] font-bold">{STATUS_SHORT[status]}</span>
+                <div className="flex items-center justify-between w-full text-[11px]">
+                  <span className="font-semibold tabular-nums">{date.slice(8, 10)}</span>
+                  <span className="font-semibold">{STATUS_SHORT[status]}</span>
                 </div>
-                <div className="space-y-0.5 overflow-hidden">
-                  {status === 'WORKING' && entry && entry.coveredDuties.length > 0 ? (
-                    <div className="text-[10px] font-mono leading-tight truncate">
-                      {entry.coveredDuties
-                        .slice(0, 2)
-                        .map((d) => `${d.brandCode}:${d.processCode}`)
-                        .join(' ')}
-                      {entry.coveredDuties.length > 2 ? ` +${entry.coveredDuties.length - 2}` : ''}
-                    </div>
-                  ) : hol ? (
-                    <div className="text-[10px] truncate">{hol.name}</div>
-                  ) : (
-                    <div className="text-[10px] opacity-80 truncate">{STATUS_LABELS[status]}</div>
-                  )}
-                  {entry?.isManualOverride && (
-                    <div className="text-[9px] font-semibold text-accent">Manual edit</div>
-                  )}
+                <div className="text-[10px] leading-tight truncate">
+                  {status === 'WORKING' && entry && entry.coveredDuties.length > 0
+                    ? entry.coveredDuties.map((d) => `${d.brandCode} (${d.processCode})`).join(', ')
+                    : hol
+                    ? hol.name
+                    : STATUS_LABELS[status]}
                 </div>
               </button>
             );
@@ -1008,65 +865,36 @@ function EmployeeIndividualView(props: {
         </div>
       </div>
 
-      <div className="space-y-3">
-        <div className="bg-surface border border-line rounded-md p-4 space-y-2.5">
-          <h4 className="text-xs font-semibold uppercase tracking-wide text-ink-secondary">
-            Work Rule Profile
-          </h4>
-          <dl className="grid grid-cols-2 gap-y-1.5 text-xs">
-            <dt className="text-ink-muted">Off Pattern</dt>
-            <dd className="font-medium text-ink text-right">
-              {WEEKLY_OFF_PATTERN_LABELS[employee.weeklyOffPattern]}
-            </dd>
-            <dt className="text-ink-muted">Preferred Off</dt>
-            <dd className="font-medium text-ink text-right">
-              {employee.preferredWeeklyOffDay !== null
-                ? DAY_NAMES_SHORT[employee.preferredWeeklyOffDay]
-                : 'Flexible'}
-            </dd>
-            <dt className="text-ink-muted">Max Brands/Day</dt>
-            <dd className="font-medium text-ink text-right tabular-nums">
-              {employee.maxConcurrentBrands}
-            </dd>
-            <dt className="text-ink-muted">Skills</dt>
-            <dd className="font-mono text-[11px] text-ink text-right">
-              {employee.skills.join(', ')}
-            </dd>
-          </dl>
-        </div>
-
-        <div className="bg-surface border border-line rounded-md p-4 space-y-2.5">
-          <h4 className="text-xs font-semibold uppercase tracking-wide text-ink-secondary">
-            Assigned Brand Responsibilities ({assignments.length})
-          </h4>
-          {assignments.length === 0 ? (
-            <p className="text-xs text-ink-muted">
-              Pod floater / standby reserve with no permanent brand bindings.
-            </p>
-          ) : (
-            <div className="space-y-1.5">
-              {assignments.map((a) => {
-                const brand = brandMap.get(a.brandId);
-                const proc = processMap.get(a.processId);
-                return (
-                  <div
-                    key={a.id}
-                    className="flex items-center justify-between px-2.5 py-1.5 rounded border border-line bg-surface-subtle text-xs"
-                  >
-                    <div>
-                      <span className="font-medium text-ink">{brand?.name ?? a.brandId}</span>
-                      <span className="mx-1.5 text-ink-faint">·</span>
-                      <span className="font-mono text-accent">{proc?.code ?? a.processId}</span>
-                    </div>
-                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-surface border border-line">
-                      {a.allocationRole} ({a.allocationPct}%)
-                    </span>
+      <div className="bg-surface border border-line rounded-md p-4 space-y-3 h-fit">
+        <h4 className="text-xs font-semibold uppercase tracking-wide text-ink-secondary">
+          Assigned Brands ({assignments.length})
+        </h4>
+        {assignments.length === 0 ? (
+          <p className="text-xs text-ink-muted">
+            Backup / pod floater available to cover leaves and weekly offs.
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {assignments.map((a) => {
+              const brand = brandMap.get(a.brandId);
+              const proc = processMap.get(a.processId);
+              return (
+                <div
+                  key={a.id}
+                  className="flex items-center justify-between px-3 py-2 rounded border border-line bg-surface-subtle text-xs"
+                >
+                  <div>
+                    <div className="font-medium text-ink">{brand?.name ?? a.brandId}</div>
+                    <div className="text-[11px] text-ink-muted">{proc?.name ?? a.processId}</div>
                   </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+                  <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-surface border border-line">
+                    {a.allocationRole}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -1078,7 +906,6 @@ function ManualCellEditModal(props: {
   brands: Brand[];
   processes: WorkspaceSnapshot['processes'];
   brandProcessRules: WorkspaceSnapshot['brandProcessRules'];
-  busy: boolean;
   onClose: () => void;
   onSave: (payload: {
     monthKey: string;
@@ -1090,7 +917,7 @@ function ManualCellEditModal(props: {
     overrideNote: string;
   }) => Promise<void>;
 }) {
-  const { target, monthKey, brands, processes, brandProcessRules, busy, onClose, onSave } = props;
+  const { target, monthKey, brands, processes, brandProcessRules, onClose, onSave } = props;
 
   const [status, setStatus] = useState<RosterDayStatus>(target.entry?.status ?? 'WORKING');
   const [shiftType, setShiftType] = useState<ShiftType>(
@@ -1127,18 +954,13 @@ function ManualCellEditModal(props: {
 
   return (
     <div className="fixed inset-0 z-50 bg-black/30 flex items-center justify-center p-4">
-      <div className="bg-surface border border-line rounded-md shadow-lg w-full max-w-lg overflow-hidden">
+      <div className="bg-surface border border-line rounded-md shadow-lg w-full max-w-md overflow-hidden">
         <div className="px-4 py-3 border-b border-line flex items-center justify-between bg-surface-subtle">
-          <div className="flex items-center gap-2">
-            <Edit3 className="w-4 h-4 text-accent" />
-            <div>
-              <h3 className="text-sm font-semibold text-ink">
-                Edit Schedule · {target.employee.fullName}
-              </h3>
-              <p className="text-[11px] text-ink-muted font-mono">
-                {target.employee.employeeCode} · {target.workDate}
-              </p>
-            </div>
+          <div>
+            <h3 className="text-sm font-semibold text-ink">
+              Edit Day · {target.employee.fullName}
+            </h3>
+            <p className="text-xs text-ink-muted">{target.workDate}</p>
           </div>
           <button type="button" onClick={onClose} className="text-ink-muted hover:text-ink">
             <X className="w-4 h-4" />
@@ -1155,16 +977,14 @@ function ManualCellEditModal(props: {
               status,
               shiftType,
               coveredDuties: status === 'WORKING' ? duties : [],
-              overrideNote: overrideNote.trim() || 'Manual roster override',
+              overrideNote: overrideNote.trim() || 'Manual schedule edit',
             });
           }}
           className="p-4 space-y-3"
         >
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-ink-secondary mb-1">
-                Day Status
-              </label>
+              <label className="block text-xs font-medium text-ink-secondary mb-1">Status</label>
               <select
                 value={status}
                 onChange={(e) => setStatus(e.target.value as RosterDayStatus)}
@@ -1196,7 +1016,7 @@ function ManualCellEditModal(props: {
           {status === 'WORKING' && (
             <div>
               <label className="block text-xs font-medium text-ink-secondary mb-1">
-                Brand & Process Duties Covered on {target.workDate} ({duties.length} selected)
+                Brands Covered ({duties.length} selected)
               </label>
               <div className="max-h-44 overflow-y-auto border border-line rounded p-2 space-y-1 bg-surface-subtle">
                 {brandProcessRules
@@ -1219,12 +1039,9 @@ function ManualCellEditModal(props: {
                             checked={checked}
                             onChange={() => toggleDuty(r.brandId, r.processId)}
                           />
-                          <span className="font-mono text-[11px] text-ink-muted">{b.code}</span>
                           <span className="text-ink">{b.name}</span>
                         </span>
-                        <span className="font-mono text-[11px] font-semibold text-accent">
-                          {p.code}
-                        </span>
+                        <span className="text-[11px] font-medium text-accent">{p.code}</span>
                       </label>
                     );
                   })}
@@ -1234,13 +1051,13 @@ function ManualCellEditModal(props: {
 
           <div>
             <label className="block text-xs font-medium text-ink-secondary mb-1">
-              Override Reason / Audit Note
+              Note (Optional)
             </label>
             <input
               type="text"
               value={overrideNote}
               onChange={(e) => setOverrideNote(e.target.value)}
-              placeholder="e.g., Covering Verve Activewear CS during Nikhil leave"
+              placeholder="Reason for schedule change..."
               className="w-full text-xs border border-line rounded px-2.5 py-1.5 bg-surface"
             />
           </div>
@@ -1255,10 +1072,9 @@ function ManualCellEditModal(props: {
             </button>
             <button
               type="submit"
-              disabled={busy}
-              className="px-3 py-1.5 text-xs font-medium bg-accent text-white rounded hover:bg-accent-hover disabled:opacity-50"
+              className="px-3 py-1.5 text-xs font-medium bg-accent text-white rounded hover:bg-accent-hover"
             >
-              {busy ? 'Saving...' : 'Save Override'}
+              Save Change
             </button>
           </div>
         </form>
